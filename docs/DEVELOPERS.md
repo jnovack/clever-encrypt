@@ -429,5 +429,4 @@ A minimal `.gitignore` for a private-source deployment:
 bookmarks.json
 debug.html
 node_modules/
-reference/
 ```
