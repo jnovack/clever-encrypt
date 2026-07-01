@@ -1,0 +1,21 @@
+{
+  "name": "clever-encrypt",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Private bookmark page unlocked by a badge QR code",
+  "scripts": {
+    "build": "node encrypt.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "@zxing/browser": "^0.1.5",
+    "@zxing/library": "^0.21.3"
+  },
+  "devDependencies": {
+    "qrcode-generator": "^2.0.4"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,26 @@
+[
+  {
+    "name": "Cool Math Games",
+    "url": "https://www.coolmathgames.com",
+    "icon": "🎮",
+    "description": "Math games that don't feel like math"
+  },
+  {
+    "name": "Scratch",
+    "url": "https://scratch.mit.edu",
+    "icon": "🐱",
+    "description": "Make your own games and animations"
+  },
+  {
+    "name": "National Geographic Kids",
+    "url": "https://kids.nationalgeographic.com",
+    "icon": "🦁",
+    "description": "Animals, science, and adventure"
+  },
+  {
+    "name": "Khan Academy",
+    "url": "https://www.khanacademy.org",
+    "icon": "fa-solid fa-book",
+    "description": "Learn anything for free"
+  }
+]

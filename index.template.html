@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bookmarks</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css">
+  <style>
+    #video { width: 100%; border-radius: .5rem; background: #000; display: block; }
+
+    /* corner-bracket overlay on camera */
+    .camera-frame { position: relative; }
+    .camera-frame::before,
+    .camera-frame::after {
+      content: '';
+      position: absolute;
+      width: 40px; height: 40px;
+      border-color: var(--bs-primary);
+      border-style: solid;
+      border-radius: 3px;
+      pointer-events: none;
+      z-index: 1;
+    }
+    .camera-frame::before { top: 8px;    left: 8px;    border-width: 3px 0 0 3px; }
+    .camera-frame::after  { bottom: 8px; right: 8px;   border-width: 0 3px 3px 0; }
+
+    .bm-card { transition: transform .12s, box-shadow .12s; }
+    .bm-card:hover { transform: translateY(-3px); box-shadow: 0 8px 28px rgba(0,0,0,.45); }
+  </style>
+</head>
+<body>
+
+<!-- ── Scan screen ──────────────────────────────────────── -->
+<div id="scan-screen" class="d-flex align-items-center justify-content-center min-vh-100 p-3">
+  <div class="text-center" style="width: min(400px, 100%)">
+    <h1 class="fw-bold mb-1">Bookmarks</h1>
+    <p class="text-muted mb-3">Hold your school badge up to the camera.</p>
+
+    <div class="camera-frame mb-3">
+      <video id="video" autoplay playsinline muted></video>
+    </div>
+
+    <div id="scan-status" class="small text-muted mb-3">Starting camera…</div>
+
+    <label class="small text-muted text-decoration-underline" style="cursor:pointer">
+      or upload a badge photo
+      <input type="file" id="file-input" accept="image/*" hidden>
+    </label>
+  </div>
+</div>
+
+<!-- ── Bookmark screen ─────────────────────────────────── -->
+<div id="bookmark-screen" class="d-none">
+  <div class="container py-4">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+      <h1 class="fw-bold mb-0">Bookmarks</h1>
+      <button class="btn btn-outline-secondary btn-sm" onclick="lock()">
+        <i class="fa-solid fa-lock me-1"></i>Lock
+      </button>
+    </div>
+    <div id="bm-grid" class="row row-cols-2 row-cols-sm-3 row-cols-md-4 g-3"></div>
+  </div>
+</div>
+
+<!-- Shared utilities (inlined at build time from lib/utils.mjs) -->
+<script>/* __UTILS_SOURCE__ */</script>
+
+<!-- ZXing (inlined at build time) -->
+<script>/* __ZXING_SOURCE__ */</script>
+
+<script>
+const ENCRYPTED = /* __ENCRYPTED_PAYLOAD__ */ null;
+const KDF_ITERATIONS = ENCRYPTED.iter ?? 250000;
+
+const video      = document.getElementById('video');
+const canvas     = document.createElement('canvas');
+const ctx        = canvas.getContext('2d', { willReadFrequently: true });
+const statusEl   = document.getElementById('scan-status');
+const fileInput  = document.getElementById('file-input');
+const scanScreen = document.getElementById('scan-screen');
+const bmScreen   = document.getElementById('bookmark-screen');
+const bmGrid     = document.getElementById('bm-grid');
+
+let stream    = null;
+let scanning  = false;
+let unlocked  = false;
+let unlocking = false;
+let reader    = null;
+
+// ── init ──────────────────────────────────────────────────
+async function init() {
+  if (!window.crypto?.subtle) {
+    setStatus('Web Crypto not available — try Chrome.', 'bad'); return;
+  }
+  if (!window.ZXingBrowser?.BrowserQRCodeReader) {
+    setStatus('QR decoder not loaded.', 'bad'); return;
+  }
+  reader = new ZXingBrowser.BrowserQRCodeReader();
+  fileInput.addEventListener('change', onFile);
+  await startCamera();
+}
+
+// ── camera ────────────────────────────────────────────────
+async function startCamera() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } }
+    });
+    video.srcObject = stream;
+    scanning = true;
+    setStatus('Hold your badge up to the camera…');
+    requestAnimationFrame(scanLoop);
+  } catch (e) {
+    setStatus('Camera unavailable — upload a badge photo instead.', 'bad');
+  }
+}
+
+function stopCamera() {
+  scanning = false;
+  stream?.getTracks().forEach(t => t.stop());
+  stream = null;
+}
+
+// ── scan loop ─────────────────────────────────────────────
+function scanLoop() {
+  if (!scanning || unlocked) return;
+  if (video.readyState >= video.HAVE_CURRENT_DATA && !unlocking) {
+    canvas.width  = video.videoWidth;
+    canvas.height = video.videoHeight;
+    ctx.drawImage(video, 0, 0);
+      const hit = tryDecode();
+      if (hit) {
+        unlocking = true;
+        tryUnlock(hit); // async — loop keeps running via RAF below
+      }
+  }
+  requestAnimationFrame(scanLoop);
+}
+
+// ── file upload ───────────────────────────────────────────
+function onFile(e) {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  createImageBitmap(file).then(bm => {
+    const max = 1800, s = Math.min(1, max / Math.max(bm.width, bm.height));
+    canvas.width  = Math.round(bm.width  * s);
+    canvas.height = Math.round(bm.height * s);
+    ctx.drawImage(bm, 0, 0, canvas.width, canvas.height);
+    const hit = tryDecode();
+    if (hit) tryUnlock(hit);
+    else setStatus('Badge not recognised in that image.', 'bad');
+  });
+  e.target.value = '';
+}
+
+// ── decode one canvas frame ───────────────────────────────
+function tryDecode() {
+  const original = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  for (const img of [original, thresh(original, 96), thresh(original, 128), thresh(original, 160)]) {
+    const tmp = document.createElement('canvas');
+    tmp.width = img.width; tmp.height = img.height;
+    tmp.getContext('2d').putImageData(img, 0, 0);
+    try {
+      const result = reader.decodeFromCanvas(tmp);
+      // Prefer ZXing's version-aware byte segments; fall back to raw codewords, then text.
+      const seg = resultByteSegments(result);
+      const rawBuf = result.getRawBytes?.();
+      let raw = rawBuf?.length ? new Uint8Array(rawBuf) : null;
+      if (!raw) { const text = result.getText?.() || ''; if (text) raw = new TextEncoder().encode(text); }
+      if (seg || raw) return { raw: raw ?? seg, seg };
+    } catch { /* not in this variant */ }
+  }
+  return null;
+}
+
+function thresh(src, cut) {
+  const d = new Uint8ClampedArray(src.data);
+  for (let i = 0; i < d.length; i += 4) {
+    const v = (d[i] * .299 + d[i+1] * .587 + d[i+2] * .114) < cut ? 0 : 255;
+    d[i] = d[i+1] = d[i+2] = v;
+  }
+  return new ImageData(d, src.width, src.height);
+}
+
+// ── decrypt ───────────────────────────────────────────────
+async function tryUnlock({ raw, seg }) {
+  setStatus('Checking badge…');
+  const salt = b64ToBytes(ENCRYPTED.salt);
+  const iv   = b64ToBytes(ENCRYPTED.iv);
+  const ct   = b64ToBytes(ENCRYPTED.ct);
+
+  for (const passwordBytes of keyCandidates(raw, seg)) {
+    try {
+      const mat = await crypto.subtle.importKey('raw', passwordBytes, 'PBKDF2', false, ['deriveKey']);
+      const key = await crypto.subtle.deriveKey(
+        { name: 'PBKDF2', hash: 'SHA-256', salt, iterations: KDF_ITERATIONS },
+        mat,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['decrypt']
+      );
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+      const bookmarks = JSON.parse(new TextDecoder().decode(plain));
+
+      stopCamera();
+      unlocked = true;
+      renderBookmarks(bookmarks);
+      return;
+    } catch { /* try next candidate */ }
+  }
+
+  setStatus("That badge didn't work — keep trying.", 'bad');
+  setTimeout(() => {
+    if (!unlocked) {
+      unlocking = false;
+      setStatus('Hold your badge up to the camera…');
+    }
+  }, 2000);
+}
+
+// ── render ────────────────────────────────────────────────
+function renderBookmarks(bookmarks) {
+  bmGrid.innerHTML = '';
+  for (const bm of bookmarks) {
+    const col = document.createElement('div');
+    col.className = 'col';
+    col.innerHTML = `
+      <a href="${escHtml(safeUrl(bm.url))}" target="_blank" rel="noopener noreferrer"
+         class="card h-100 text-decoration-none bm-card">
+        <div class="card-body d-flex flex-column align-items-center justify-content-center text-center gap-2 py-4">
+          <div class="fs-1">${renderIcon(bm.icon)}</div>
+          <div class="fw-bold">${escHtml(bm.name)}</div>
+          ${bm.description ? `<div class="text-muted small">${escHtml(bm.description)}</div>` : ''}
+        </div>
+      </a>`;
+    bmGrid.appendChild(col);
+  }
+  scanScreen.classList.add('d-none');
+  bmScreen.classList.remove('d-none');
+}
+
+function lock() {
+  unlocked  = false;
+  unlocking = false;
+  bmScreen.classList.add('d-none');
+  scanScreen.classList.remove('d-none');
+  startCamera();
+}
+
+function setStatus(msg, kind = '') {
+  statusEl.textContent = msg;
+  statusEl.className = 'small mb-3 ' + (kind === 'ok' ? 'text-success' : kind === 'bad' ? 'text-danger' : 'text-muted');
+}
+
+init();
+</script>
+</body>
+</html>

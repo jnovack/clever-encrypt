@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="en" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Badge Key Setup</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css">
+  <style>
+    .choice-card { cursor: pointer; transition: border-color .15s, background-color .15s; }
+    .choice-card:hover { border-color: var(--bs-primary) !important; background-color: rgba(var(--bs-primary-rgb), .06); }
+
+    .env-line { font-family: ui-monospace, monospace; font-size: .8rem; word-break: break-all; }
+
+    .step-number {
+      width: 2rem; height: 2rem; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 700; font-size: .85rem; flex-shrink: 0;
+    }
+
+    .camera-frame { position: relative; }
+    .camera-frame::before, .camera-frame::after {
+      content: ''; position: absolute; width: 40px; height: 40px;
+      border-color: var(--bs-primary); border-style: solid;
+      border-radius: 3px; pointer-events: none; z-index: 1;
+    }
+    .camera-frame::before { top: 8px;    left: 8px;    border-width: 3px 0 0 3px; }
+    .camera-frame::after  { bottom: 8px; right: 8px;   border-width: 0 3px 3px 0; }
+
+    #video { width: 100%; border-radius: .5rem; background: #000; display: none; }
+    #video.active { display: block; }
+
+    .qr-output { display: block; margin: 0 auto; border-radius: .375rem; background: #fff; }
+  </style>
+</head>
+<body>
+
+<div class="container py-5" style="max-width: 640px">
+
+  <div class="mb-4">
+    <h1 class="fw-bold h3 mb-1">
+      <i class="fa-solid fa-key me-2 text-warning"></i>Badge Key Setup
+    </h1>
+    <p class="text-muted mb-0">One-time setup. Gets the <code>QR_BYTES</code> value for your <code>.env</code> file.</p>
+  </div>
+
+  <!-- ── Choose path ───────────────────────────────────────── -->
+  <div id="choose-screen" class="d-none">
+    <p class="text-muted small mb-3">Do you already have a badge to scan?</p>
+    <div class="row g-3 mb-2">
+      <div class="col-6">
+        <div class="card h-100 choice-card border" onclick="chooseScan()">
+          <div class="card-body text-center py-4">
+            <div class="fs-1 mb-2"><i class="fa-solid fa-id-card text-primary"></i></div>
+            <div class="fw-bold mb-1">Yes, I have a badge</div>
+            <div class="text-muted small">Scan a QR badge or any compatible card</div>
+          </div>
+        </div>
+      </div>
+      <div class="col-6">
+        <div class="card h-100 choice-card border" onclick="chooseGenerate()">
+          <div class="card-body text-center py-4">
+            <div class="fs-1 mb-2"><i class="fa-solid fa-wand-magic-sparkles text-success"></i></div>
+            <div class="fw-bold mb-1">No, make one for me</div>
+            <div class="text-muted small">Generate a new badge key from scratch</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Scan path ─────────────────────────────────────────── -->
+  <div id="scan-screen" class="d-none">
+    <div class="card mb-3">
+      <div class="card-body">
+        <div class="d-flex align-items-center gap-3 mb-3">
+          <div class="step-number bg-primary text-white">1</div>
+          <div>
+            <div class="fw-bold">Scan the badge</div>
+            <div class="text-muted small">Use the camera or upload a photo</div>
+          </div>
+        </div>
+
+        <div class="camera-frame mb-3">
+          <video id="video" autoplay playsinline muted></video>
+        </div>
+
+        <div class="d-flex gap-2 mb-3">
+          <button class="btn btn-primary" id="btn-start" onclick="startCamera()">
+            <i class="fa-solid fa-camera me-1"></i>Start camera
+          </button>
+          <button class="btn btn-outline-secondary" id="btn-stop" onclick="stopCamera()" disabled>
+            <i class="fa-solid fa-stop me-1"></i>Stop
+          </button>
+        </div>
+
+        <label class="d-flex align-items-center gap-2 text-muted small border border-secondary rounded p-3 mb-3"
+               style="cursor:pointer; border-style: dashed !important">
+          <i class="fa-solid fa-upload"></i>
+          Upload a badge photo instead
+          <input type="file" id="file-in" accept="image/*" onchange="onFile(event)" hidden>
+        </label>
+
+        <div id="scan-status" class="small text-muted">Point the badge at the camera…</div>
+      </div>
+    </div>
+    <button class="btn btn-link btn-sm text-muted ps-0" onclick="reset()">
+      <i class="fa-solid fa-arrow-left me-1"></i>Back
+    </button>
+  </div>
+
+  <!-- ── Generate path ─────────────────────────────────────── -->
+  <div id="generate-screen" class="d-none">
+    <div class="card mb-3">
+      <div class="card-body">
+        <div class="d-flex align-items-center gap-3 mb-3">
+          <div class="step-number bg-success text-white">1</div>
+          <div>
+            <div class="fw-bold">Generate a badge key</div>
+            <div class="text-muted small">Cryptographically random — unique, one-of-a-kind</div>
+          </div>
+        </div>
+        <button class="btn btn-success" id="btn-generate" onclick="generate()">
+          <i class="fa-solid fa-shuffle me-1"></i>Generate new badge key
+        </button>
+        <div class="mt-3 small text-muted">
+          <i class="fa-solid fa-circle-info me-1"></i>
+          The key never leaves your browser. Each click produces a different key.
+        </div>
+      </div>
+    </div>
+    <button class="btn btn-link btn-sm text-muted ps-0" onclick="reset()">
+      <i class="fa-solid fa-arrow-left me-1"></i>Back
+    </button>
+  </div>
+
+  <!-- ── Result (shared by both paths) ─────────────────────── -->
+  <div id="result-section" class="d-none">
+
+    <!-- Primary QR: generate path only (step 2) -->
+    <div id="primary-qr-card" class="card mb-3 d-none">
+      <div class="card-body">
+        <div class="d-flex align-items-center gap-3 mb-3">
+          <div class="step-number bg-success text-white">2</div>
+          <div>
+            <div class="fw-bold">Your new badge QR code</div>
+            <div class="text-muted small">Standard QR apps will fail — that's intentional</div>
+          </div>
+        </div>
+        <canvas id="primary-canvas" class="qr-output mb-3"></canvas>
+        <button class="btn btn-outline-secondary btn-sm" onclick="downloadCanvas('primary-canvas', 'badge-qr.png')">
+          <i class="fa-solid fa-download me-1"></i>Download PNG
+        </button>
+      </div>
+    </div>
+
+    <!-- Env line (step 2 for scan, step 3 for generate) -->
+    <div class="card mb-3">
+      <div class="card-body">
+        <div class="d-flex align-items-center gap-3 mb-3">
+          <div class="step-number bg-primary text-white" id="env-step-num">2</div>
+          <div>
+            <div class="fw-bold">Copy to <code>.env</code></div>
+            <div class="text-muted small">Add this line to your <code>.env</code> file</div>
+          </div>
+        </div>
+        <div class="mb-2 small text-muted">
+          <i class="fa-solid fa-fingerprint me-1"></i>
+          SHA-256: <span id="fingerprint" class="font-monospace"></span>
+        </div>
+        <div class="bg-body-tertiary rounded p-3 mb-3 env-line" id="env-line"></div>
+        <div class="d-flex gap-2">
+          <button class="btn btn-success" onclick="copyEnv()">
+            <i class="fa-solid fa-clipboard me-1"></i><span id="copy-label">Copy to clipboard</span>
+          </button>
+          <button class="btn btn-outline-secondary" onclick="reset()">
+            <i class="fa-solid fa-rotate-left me-1"></i>Start over
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Backup badge: scan path only (step 3), populated async -->
+    <div id="backup-card" class="card mb-3 d-none">
+      <div class="card-body">
+        <div class="d-flex align-items-center gap-3 mb-3">
+          <div class="step-number bg-warning text-dark" id="backup-step-num">3</div>
+          <div>
+            <div class="fw-bold">Backup badge</div>
+            <div class="text-muted small">A printable copy you can laminate as a spare</div>
+          </div>
+        </div>
+        <div id="backup-spinner" class="small text-muted mb-2 d-none">
+          <i class="fa-solid fa-spinner fa-spin me-1"></i>Reconstructing compatible QR…
+        </div>
+        <div id="backup-qr-wrap" class="d-none">
+          <canvas id="backup-canvas" class="qr-output mb-3"></canvas>
+          <button class="btn btn-outline-warning btn-sm" onclick="downloadCanvas('backup-canvas', 'badge-qr-backup.png')">
+            <i class="fa-solid fa-download me-1"></i>Download backup PNG
+          </button>
+        </div>
+        <div id="backup-fail" class="d-none small text-muted">
+          <i class="fa-solid fa-triangle-exclamation me-1 text-warning"></i>
+          Could not reconstruct a compatible backup QR for this badge format.
+        </div>
+      </div>
+    </div>
+
+    <!-- Next steps -->
+    <div class="card text-muted">
+      <div class="card-body">
+        <div class="d-flex align-items-center gap-3 mb-2">
+          <div class="step-number bg-secondary text-white" id="next-step-num">3</div>
+          <div class="fw-bold text-body">Next steps</div>
+        </div>
+        <ol class="mb-0 small ps-3" style="line-height: 2" id="next-steps-list">
+          <li>Paste the <code>QR_BYTES=…</code> line into your <code>.env</code> file</li>
+          <li>Copy <code>bookmarks.example.json</code> → <code>bookmarks.json</code> and edit it</li>
+          <li>Run <code>npm run build</code> to generate <code>index.html</code></li>
+          <li>Push to GitHub Pages — done!</li>
+        </ol>
+      </div>
+    </div>
+
+  </div>
+
+</div><!-- /container -->
+
+<!-- Hidden canvas for off-screen decoding — must be DOM-attached for ZXing -->
+<canvas id="decode-canvas" hidden width="1280" height="720"></canvas>
+
+<!-- Local scripts — open this file from the project root after npm install -->
+<script src="node_modules/@zxing/browser/umd/zxing-browser.min.js"></script>
+<script src="node_modules/qrcode-generator/dist/qrcode.js"></script>
+
+<script type="module">
+  import { bytesEqual, normalizeKeyBytes, resultByteSegments } from './lib/utils.mjs';
+
+  const video     = document.getElementById('video');
+  const decCanvas = document.getElementById('decode-canvas');
+  const decCtx    = decCanvas.getContext('2d', { willReadFrequently: true });
+  const statusEl  = document.getElementById('scan-status');
+
+  let stream   = null;
+  let scanning = false;
+  let reader   = null;
+  let envLine  = '';
+
+  function init() {
+    showOnly('choose-screen');
+    if (window.ZXingBrowser?.BrowserQRCodeReader) {
+      reader = new ZXingBrowser.BrowserQRCodeReader();
+    } else {
+      console.warn('ZXing not loaded — run: npm install, then open from the project root.');
+    }
+  }
+
+  // ── Navigation ────────────────────────────────────────────
+  function showOnly(id) {
+    ['choose-screen', 'scan-screen', 'generate-screen', 'result-section']
+      .forEach(s => document.getElementById(s).classList.toggle('d-none', s !== id));
+  }
+
+  function chooseScan()     { showOnly('scan-screen');     startCamera(); }
+  function chooseGenerate() { showOnly('generate-screen'); }
+
+  function reset() {
+    stopCamera();
+    showOnly('choose-screen');
+  }
+
+  // ── Camera (scan path) ────────────────────────────────────
+  async function startCamera() {
+    if (!reader) { setStatus('ZXing not loaded — run: npm install', 'danger'); return; }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } }
+      });
+      video.srcObject = stream;
+      video.classList.add('active');
+      scanning = true;
+      document.getElementById('btn-start').disabled = true;
+      document.getElementById('btn-stop').disabled  = false;
+      setStatus('Point the badge at the camera…');
+      requestAnimationFrame(scanLoop);
+    } catch (e) {
+      setError('Camera error: ', e);
+    }
+  }
+
+  function stopCamera() {
+    scanning = false;
+    stream?.getTracks().forEach(t => t.stop());
+    stream = null;
+    video.srcObject = null;
+    video.classList.remove('active');
+    const btnStart = document.getElementById('btn-start');
+    const btnStop  = document.getElementById('btn-stop');
+    if (btnStart) { btnStart.disabled = false; btnStop.disabled = true; }
+  }
+
+  function scanLoop() {
+    if (!scanning) return;
+    if (video.readyState >= video.HAVE_CURRENT_DATA) {
+      decCanvas.width  = video.videoWidth;
+      decCanvas.height = video.videoHeight;
+      decCtx.drawImage(video, 0, 0);
+      const bytes = tryDecode(decCanvas);
+      if (bytes) { stopCamera(); showResult(bytes, false).catch(console.error); return; }
+    }
+    requestAnimationFrame(scanLoop);
+  }
+
+  function onFile(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setStatus('Reading image…');
+    createImageBitmap(file).then(bm => {
+      const max = 1800, s = Math.min(1, max / Math.max(bm.width, bm.height));
+      decCanvas.width  = Math.round(bm.width  * s);
+      decCanvas.height = Math.round(bm.height * s);
+      decCtx.drawImage(bm, 0, 0, decCanvas.width, decCanvas.height);
+      const bytes = tryDecode(decCanvas);
+      if (bytes) { stopCamera(); showResult(bytes, false); }
+      else setStatus('No QR code found. Try the camera instead.', 'danger');
+    }).catch(err => setError('File error: ', err));
+    e.target.value = '';
+  }
+
+  // ── Generate path ─────────────────────────────────────────
+  async function generate() {
+    if (typeof qrcode === 'undefined') {
+      alert('QR library not loaded.\nRun: npm install\nThen open this file from the project root.');
+      return;
+    }
+    const btn = document.getElementById('btn-generate');
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i>Generating…';
+    try {
+      const bytes = crypto.getRandomValues(new Uint8Array(28));
+      await showResult(bytes, true);
+    } catch (e) {
+      alert('Generation failed: ' + e.message);
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="fa-solid fa-shuffle me-1"></i>Generate new badge key';
+    }
+  }
+
+  // ── Shared QR decode ──────────────────────────────────────
+  //
+  // Takes a DOM-attached canvas. ZXing calls getImageData internally;
+  // cross-origin content taints a canvas and makes that call throw, so
+  // backup-canvas and decode-canvas are kept in the DOM rather than
+  // created ad-hoc to avoid any browser policy edge cases.
+  function tryDecode(cvs) {
+    if (!reader) return null;
+    const ctx  = cvs.getContext('2d');
+    const orig = ctx.getImageData(0, 0, cvs.width, cvs.height);
+    for (const img of [orig, thresh(orig, 96), thresh(orig, 128), thresh(orig, 160)]) {
+      const tmp = document.createElement('canvas');
+      tmp.width = img.width; tmp.height = img.height;
+      tmp.getContext('2d').putImageData(img, 0, 0);
+      try {
+        const result = reader.decodeFromCanvas(tmp);
+        // Prefer ZXing's version-aware byte segments (already the key payload);
+        // fall back to bit-stream-parsing the raw codewords, then to text.
+        const seg = resultByteSegments(result);
+        if (seg) return seg;
+        const raw = result.getRawBytes?.();
+        if (raw?.length) return normalizeKeyBytes(new Uint8Array(raw));
+        const text = result.getText?.() || '';
+        if (text) return new TextEncoder().encode(text);
+      } catch { /* try next variant */ }
+    }
+    return null;
+  }
+
+  function thresh(src, cut) {
+    const d = new Uint8ClampedArray(src.data);
+    for (let i = 0; i < d.length; i += 4) {
+      const v = (d[i] * .299 + d[i+1] * .587 + d[i+2] * .114) < cut ? 0 : 255;
+      d[i] = d[i+1] = d[i+2] = v;
+    }
+    return new ImageData(d, src.width, src.height);
+  }
+
+  // ── QR generation ─────────────────────────────────────────
+  function buildQR(str, ec = 'H', fixedType = null) {
+    const start = fixedType ?? 1, end = fixedType ?? 40;
+    for (let t = start; t <= end; t++) {
+      try {
+        const qr = qrcode(t, ec);
+        qr.addData(str, 'Byte');
+        qr.make();
+        return qr;
+      } catch (_) {
+        if (t === (fixedType ?? 40)) throw new Error('QR encode failed');
+      }
+    }
+  }
+
+  function renderQRToCanvas(qr, cvs) {
+    const ctx    = cvs.getContext('2d');
+    const count  = qr.getModuleCount();
+    const cell   = Math.max(4, Math.floor(280 / (count + 8)));
+    const margin = 4 * cell;
+    const total  = count * cell + margin * 2;
+    cvs.width = cvs.height = total;
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, total, total);
+    ctx.fillStyle = '#000000';
+    for (let r = 0; r < count; r++)
+      for (let c = 0; c < count; c++)
+        if (qr.isDark(r, c)) ctx.fillRect(margin + c * cell, margin + r * cell, cell, cell);
+    return cvs;
+  }
+
+  // ── Backup badge (scan path, async) ───────────────────────
+  //
+  // Tries all EC levels and QR types until the re-encoded badge round-trips
+  // back to the same key bytes. Yields periodically so the UI stays responsive.
+  async function makeBackupBadge(keyBytes) {
+    const str     = String.fromCharCode(...keyBytes);
+    const testCvs = document.getElementById('backup-canvas');
+
+    for (const ec of ['H', 'Q', 'M', 'L']) {
+      for (let t = 1; t <= 40; t++) {
+        if ((t % 10) === 1) await new Promise(r => setTimeout(r, 0));
+        try {
+          const qr = buildQR(str, ec, t);
+          renderQRToCanvas(qr, testCvs);
+          const decoded = tryDecode(testCvs);
+          if (decoded && bytesEqual(normalizeKeyBytes(decoded), keyBytes)) return true;
+        } catch { /* type too small for this payload */ }
+      }
+    }
+    return false;
+  }
+
+  // ── Result display ────────────────────────────────────────
+  async function showResult(bytes, generated) {
+    // tryDecode already returns the final key payload (version-aware byte segment
+    // or normalized codewords); the generate path passes its random bytes directly.
+    const keyBytes = bytes;
+    const b64      = btoa(String.fromCharCode(...keyBytes));
+    envLine        = `QR_BYTES=${b64}`;
+
+    // SHA-256 fingerprint — quick trust signal before copying
+    const hashBuf = await crypto.subtle.digest('SHA-256', keyBytes);
+    const hex     = Array.from(new Uint8Array(hashBuf), b => b.toString(16).padStart(2, '0')).join('');
+    document.getElementById('fingerprint').textContent = hex;
+    document.getElementById('env-line').textContent    = envLine;
+    document.getElementById('copy-label').textContent  = 'Copy to clipboard';
+
+    const primaryCard = document.getElementById('primary-qr-card');
+    const backupCard  = document.getElementById('backup-card');
+
+    if (generated) {
+      primaryCard.classList.remove('d-none');
+      backupCard.classList.add('d-none');
+      document.getElementById('env-step-num').textContent  = '3';
+      document.getElementById('next-step-num').textContent = '4';
+      document.getElementById('next-steps-list').innerHTML = `
+        <li>Print the QR code above and laminate it — it's your badge</li>
+        <li>Paste the <code>QR_BYTES=…</code> line into your <code>.env</code> file</li>
+        <li>Copy <code>bookmarks.example.json</code> → <code>bookmarks.json</code> and edit it</li>
+        <li>Run <code>npm run build</code> to generate <code>index.html</code></li>
+        <li>Push to GitHub Pages — done!</li>`;
+    } else {
+      primaryCard.classList.add('d-none');
+      backupCard.classList.remove('d-none');
+      document.getElementById('env-step-num').textContent    = '2';
+      document.getElementById('backup-step-num').textContent = '3';
+      document.getElementById('next-step-num').textContent   = '4';
+      document.getElementById('next-steps-list').innerHTML = `
+        <li>Paste the <code>QR_BYTES=…</code> line into your <code>.env</code> file</li>
+        <li>Copy <code>bookmarks.example.json</code> → <code>bookmarks.json</code> and edit it</li>
+        <li>Run <code>npm run build</code> to generate <code>index.html</code></li>
+        <li>Push to GitHub Pages — done!</li>`;
+    }
+
+    showOnly('result-section');
+
+    if (generated) {
+      // Render QR now that primary-canvas is in the visible DOM
+      const qr = buildQR(String.fromCharCode(...bytes));
+      renderQRToCanvas(qr, document.getElementById('primary-canvas'));
+    }
+
+    // Start async backup reconstruction for scanned badges
+    if (!generated) {
+      document.getElementById('backup-spinner').classList.remove('d-none');
+      document.getElementById('backup-qr-wrap').classList.add('d-none');
+      document.getElementById('backup-fail').classList.add('d-none');
+
+      makeBackupBadge(keyBytes).then(ok => {
+        document.getElementById('backup-spinner').classList.add('d-none');
+        document.getElementById(ok ? 'backup-qr-wrap' : 'backup-fail').classList.remove('d-none');
+      }).catch(() => {
+        document.getElementById('backup-spinner').classList.add('d-none');
+        document.getElementById('backup-fail').classList.remove('d-none');
+      });
+    }
+  }
+
+  // ── Utilities ─────────────────────────────────────────────
+  function downloadCanvas(id, filename) {
+    const a = document.createElement('a');
+    a.download = filename;
+    a.href = document.getElementById(id).toDataURL('image/png');
+    a.click();
+  }
+
+  function copyEnv() {
+    if (!envLine) return;
+    navigator.clipboard.writeText(envLine).then(() => {
+      const label = document.getElementById('copy-label');
+      label.textContent = 'Copied!';
+      setTimeout(() => { label.textContent = 'Copy to clipboard'; }, 2000);
+    });
+  }
+
+  function setStatus(msg, type = '') {
+    statusEl.textContent = msg;
+    statusEl.className = 'small ' + (type ? `text-${type}` : 'text-muted');
+  }
+
+  function setError(prefix, err) {
+    setStatus(prefix + (err?.message ?? String(err)), 'danger');
+  }
+
+  // Module-scoped functions are not visible to inline onclick attributes;
+  // expose the ones the HTML calls directly.
+  Object.assign(window, {
+    chooseScan, chooseGenerate, startCamera, stopCamera,
+    onFile, reset, generate, downloadCanvas, copyEnv,
+  });
+
+  init();
+</script>
+</body>
+</html>

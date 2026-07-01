@@ -1,0 +1,7 @@
+.env
+.local/
+bookmarks.json
+debug.html
+node_modules/
+reference/
+index.html

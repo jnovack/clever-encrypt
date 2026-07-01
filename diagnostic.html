@@ -1,0 +1,808 @@
+<!doctype html>
+<html lang="en" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QR Diagnostic</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css">
+  <style>
+    body        { font-size: .9rem; }
+    pre, code   { font-family: ui-monospace, 'Cascadia Code', monospace; font-size: .8rem; }
+    pre         { white-space: pre; overflow-x: auto; }
+    .hex-dump   { line-height: 1.6; }
+    .section-label {
+      font-size: .65rem; font-weight: 700; letter-spacing: .08em;
+      text-transform: uppercase; color: var(--bs-secondary-color);
+    }
+
+    /* Bit-stream field colours */
+    .bf-mode    { background: #ffc107; color: #000; }
+    .bf-eci     { background: #9c27b0; color: #fff; }
+    .bf-count   { background: #0288d1; color: #fff; }
+    .bf-payload { background: #388e3c; color: #fff; }
+    .bf-term    { background: #455a64; color: #fff; }
+    .bf-pad     { background: #263238; color: #546e7a; }
+    .bf-unknown { background: #c62828; color: #fff; }
+    .bit-field  { display: inline-block; font-family: ui-monospace, monospace;
+                  font-size: .72rem; border-radius: 3px; padding: 1px 4px;
+                  margin: 1px; letter-spacing: .03em; }
+
+    /* Threshold thumbnails */
+    .thumb-wrap { position: relative; display: inline-block; }
+    .thumb-wrap canvas { max-width: 120px; max-height: 90px;
+                         border-radius: 4px; display: block; }
+    .thumb-badge { position: absolute; top: 4px; right: 4px;
+                   font-size: .65rem; font-weight: 700; border-radius: 3px;
+                   padding: 1px 5px; }
+
+    /* Camera */
+    #video { width: 100%; border-radius: .375rem; background: #000;
+             display: none; max-height: 300px; object-fit: cover; }
+    #video.active { display: block; }
+
+    /* Copy flash */
+    .copy-flash { animation: copiedFlash .4s ease; }
+    @keyframes copiedFlash { 0%,100%{opacity:1} 50%{opacity:.4} }
+
+    .mono { font-family: ui-monospace, 'Cascadia Code', monospace; font-size: .8rem; word-break: break-all; }
+  </style>
+</head>
+<body>
+
+<div class="container py-4" style="max-width: 900px">
+
+  <div class="mb-4">
+    <h1 class="fw-bold h4 mb-1">
+      <i class="fa-solid fa-microscope me-2 text-info"></i>QR Diagnostic
+    </h1>
+    <p class="text-muted mb-0 small">
+      Full bit-stream analysis of any QR code — designed for debugging
+      <code>extractByteSegment</code> and badge key extraction.
+    </p>
+  </div>
+
+  <!-- ── Input ─────────────────────────────────────────────── -->
+  <div class="card mb-3">
+    <div class="card-body">
+
+      <div class="d-flex gap-2 mb-3">
+        <button class="btn btn-primary" id="btn-start" onclick="startCamera()">
+          <i class="fa-solid fa-camera me-1"></i>Start camera
+        </button>
+        <button class="btn btn-outline-secondary" id="btn-stop" onclick="stopCamera()" disabled>
+          <i class="fa-solid fa-stop me-1"></i>Stop
+        </button>
+      </div>
+
+      <video id="video" autoplay playsinline muted></video>
+
+      <label class="d-flex align-items-center gap-2 text-muted small border border-secondary rounded p-3 mt-3"
+             style="cursor:pointer; border-style:dashed !important">
+        <i class="fa-solid fa-upload"></i>
+        Upload a QR image
+        <input type="file" id="file-in" accept="image/*" hidden>
+      </label>
+
+      <div id="status-bar" class="small text-muted mt-2"></div>
+    </div>
+  </div>
+
+  <!-- ── Generate badge ────────────────────────────────────── -->
+  <div class="card mb-3">
+    <div class="card-body">
+      <div class="section-label mb-2">Generate a badge</div>
+      <p class="text-muted small mb-3">
+        The inverse of the scan path: wrap a raw payload back into a scannable binary-mode QR
+        badge. Paste the payload as space/<code>0x</code>-tolerant <strong>hex</strong> <em>or</em>
+        as a <code>QR_BYTES</code> <strong>base64</strong> value — hex wins if both are filled.
+      </p>
+
+      <label class="form-label small mb-1" for="gen-hex">Payload — hex</label>
+      <input type="text" class="form-control form-control-sm mono mb-3" id="gen-hex"
+             placeholder="01 01 66 c3 2e c2 …" autocomplete="off" spellcheck="false">
+
+      <label class="form-label small mb-1" for="gen-b64">Payload — QR_BYTES (base64)</label>
+      <input type="text" class="form-control form-control-sm mono mb-3" id="gen-b64"
+             placeholder="paste the value after QR_BYTES=" autocomplete="off" spellcheck="false">
+
+      <button class="btn btn-info" id="btn-generate" onclick="generateBadge()">
+        <i class="fa-solid fa-wand-magic-sparkles me-1"></i>Generate badge
+      </button>
+      <div id="gen-status" class="small text-muted mt-2"></div>
+
+      <div id="gen-output" class="d-none mt-3">
+        <table class="table table-sm table-borderless mono mb-1">
+          <tbody>
+            <tr><td class="text-muted pe-3" style="white-space:nowrap">Payload</td>
+                <td id="gen-payload-hex"></td></tr>
+            <tr><td class="text-muted pe-3" style="white-space:nowrap">Encoded codewords</td>
+                <td id="gen-codewords"></td></tr>
+          </tbody>
+        </table>
+        <p class="text-muted mb-3" style="font-size:.72rem">
+          Encoded = <span class="bf-mode bit-field">mode 0100</span>
+          <span class="bf-count bit-field">count</span>
+          <span class="bf-payload bit-field">payload</span>
+          <span class="bf-term bit-field">term 0000</span>, packed to a byte boundary
+          (the physical QR adds error-correction and <code>EC/11</code> pad codewords on top).
+        </p>
+        <div class="mb-3">
+          <button class="btn btn-outline-secondary btn-sm" id="btn-copy-codewords">
+            <i class="fa-solid fa-copy me-1"></i>Copy codewords
+          </button>
+        </div>
+        <canvas id="gen-canvas" class="rounded" style="background:#fff; max-width:280px; display:block"></canvas>
+        <button class="btn btn-outline-info btn-sm mt-2" id="btn-download-badge">
+          <i class="fa-solid fa-download me-1"></i>Download badge PNG
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Results ───────────────────────────────────────────── -->
+  <div id="results" class="d-none">
+
+    <!-- Threshold attempts grid -->
+    <div class="card mb-3">
+      <div class="card-body">
+        <div class="section-label mb-2">Decode attempts</div>
+        <div id="thumb-grid" class="d-flex flex-wrap gap-3 align-items-end"></div>
+      </div>
+    </div>
+
+    <!-- ZXing result fields -->
+    <div class="card mb-3">
+      <div class="card-body">
+        <div class="section-label mb-2">ZXing result</div>
+        <table class="table table-sm table-borderless mb-0 mono" id="zxing-table">
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Hex dump -->
+    <div class="card mb-3">
+      <div class="card-body">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+          <span class="section-label">Raw codewords — hex dump</span>
+          <button class="btn btn-outline-secondary btn-sm" id="btn-copy-hex">
+            <i class="fa-solid fa-copy me-1"></i>Copy
+          </button>
+        </div>
+        <pre id="hex-dump" class="bg-body-secondary rounded p-3 mb-0 hex-dump"></pre>
+      </div>
+    </div>
+
+    <!-- Bit-stream parse -->
+    <div class="card mb-3">
+      <div class="card-body">
+        <div class="section-label mb-2">Bit-stream parse</div>
+        <div id="bit-visual" class="mb-3"></div>
+        <div class="section-label mb-1 mt-3">Parse table</div>
+        <table class="table table-sm table-borderless mb-0 mono" id="parse-table">
+          <thead class="text-muted" style="font-size:.72rem">
+            <tr><th>offset</th><th>bits</th><th>hex</th><th>interpretation</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Extracted payload -->
+    <div class="card mb-3">
+      <div class="card-body">
+        <div class="section-label mb-2">Byte-mode payload (<code>resultByteSegments</code> — version-aware)</div>
+        <div id="payload-section"></div>
+      </div>
+    </div>
+
+    <!-- Badge key candidates -->
+    <div class="card mb-3">
+      <div class="card-body">
+        <div class="section-label mb-2">Badge key candidates (<code>keyCandidates</code>)</div>
+        <div id="candidates-section"></div>
+      </div>
+    </div>
+
+  </div><!-- /results -->
+</div><!-- /container -->
+
+<!-- Off-screen canvas for decoding; must be DOM-attached for ZXing -->
+<canvas id="decode-canvas" hidden width="1280" height="720"></canvas>
+
+<script src="node_modules/@zxing/browser/umd/zxing-browser.min.js"></script>
+<script src="node_modules/qrcode-generator/dist/qrcode.js"></script>
+<script type="module">
+import { extractByteSegment, encodeByteSegment, b64ToBytes, resultByteSegments } from './lib/utils.mjs';
+
+// ── State ─────────────────────────────────────────────────────────────────────
+let camStream = null;
+let scanning  = false;
+let reader    = null;
+
+const video     = document.getElementById('video');
+const decCanvas = document.getElementById('decode-canvas');
+const decCtx    = decCanvas.getContext('2d', { willReadFrequently: true });
+const statusBar = document.getElementById('status-bar');
+const fileIn    = document.getElementById('file-in');
+
+// ── Init ──────────────────────────────────────────────────────────────────────
+if (window.ZXingBrowser?.BrowserQRCodeReader) {
+  reader = new ZXingBrowser.BrowserQRCodeReader();
+} else {
+  setStatus('ZXing not loaded — run npm install then open from project root.', 'danger');
+}
+
+fileIn.addEventListener('change', onFile);
+
+// ── Camera ────────────────────────────────────────────────────────────────────
+Object.assign(window, { startCamera, stopCamera });
+
+async function startCamera() {
+  if (!reader) return;
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } },
+    });
+    video.srcObject = camStream;
+    video.classList.add('active');
+    scanning = true;
+    document.getElementById('btn-start').disabled = true;
+    document.getElementById('btn-stop').disabled  = false;
+    setStatus('Scanning…');
+    requestAnimationFrame(scanLoop);
+  } catch (e) {
+    setStatus('Camera error: ' + e.message, 'danger');
+  }
+}
+
+function stopCamera() {
+  scanning = false;
+  camStream?.getTracks().forEach(t => t.stop());
+  camStream = null;
+  video.srcObject = null;
+  video.classList.remove('active');
+  document.getElementById('btn-start').disabled = false;
+  document.getElementById('btn-stop').disabled  = true;
+  setStatus('');
+}
+
+function scanLoop() {
+  if (!scanning) return;
+  if (video.readyState >= video.HAVE_CURRENT_DATA) {
+    decCanvas.width  = video.videoWidth;
+    decCanvas.height = video.videoHeight;
+    decCtx.drawImage(video, 0, 0);
+    const hit = attemptDecode(decCanvas);
+    if (hit) {
+      stopCamera();
+      showResults(hit).catch(console.error);
+      return;
+    }
+  }
+  requestAnimationFrame(scanLoop);
+}
+
+// ── File upload ───────────────────────────────────────────────────────────────
+function onFile(e) {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  setStatus('Reading image…');
+  createImageBitmap(file).then(bm => {
+    const max = 1800, s = Math.min(1, max / Math.max(bm.width, bm.height));
+    decCanvas.width  = Math.round(bm.width  * s);
+    decCanvas.height = Math.round(bm.height * s);
+    decCtx.drawImage(bm, 0, 0, decCanvas.width, decCanvas.height);
+    const hit = attemptDecode(decCanvas);
+    if (hit) showResults(hit).catch(console.error);
+    else     setStatus('No QR code found in that image.', 'danger');
+  }).catch(err => setStatus('File error: ' + err.message, 'danger'));
+  e.target.value = '';
+}
+
+// ── Decode ────────────────────────────────────────────────────────────────────
+const THRESHOLDS = [null, 64, 96, 112, 128, 144, 160, 192];
+
+function thresh(src, cut) {
+  const d = new Uint8ClampedArray(src.data);
+  for (let i = 0; i < d.length; i += 4) {
+    const v = (d[i] * .299 + d[i+1] * .587 + d[i+2] * .114) < cut ? 0 : 255;
+    d[i] = d[i+1] = d[i+2] = v; d[i+3] = 255;
+  }
+  return new ImageData(d, src.width, src.height);
+}
+
+// Try every threshold variant; return the first hit or null.
+function attemptDecode(src) {
+  if (!reader) return null;
+  const ctx  = src.getContext('2d');
+  const orig = ctx.getImageData(0, 0, src.width, src.height);
+  const attempts = [];
+
+  for (const cut of THRESHOLDS) {
+    const imgData = cut === null ? orig : thresh(orig, cut);
+    const tmp = document.createElement('canvas');
+    tmp.width = imgData.width; tmp.height = imgData.height;
+    tmp.getContext('2d').putImageData(imgData, 0, 0);
+    try {
+      const result  = reader.decodeFromCanvas(tmp);
+      const rawBytes = result.getRawBytes?.() ?? null;
+      const rawArr  = rawBytes ? new Uint8Array(rawBytes) : null;
+      attempts.push({ cut, ok: true, thumb: tmp });
+      // fill remaining as untried (won't run)
+      for (const rest of THRESHOLDS.slice(THRESHOLDS.indexOf(cut) + 1))
+        attempts.push({ cut: rest, ok: null, thumb: makeThumb(rest === null ? orig : thresh(orig, rest)) });
+      return { result, rawArr, cut, attempts, orig };
+    } catch {
+      attempts.push({ cut, ok: false, thumb: tmp });
+    }
+  }
+  return null;
+}
+
+function makeThumb(imgData) {
+  const c = document.createElement('canvas');
+  c.width = imgData.width; c.height = imgData.height;
+  c.getContext('2d').putImageData(imgData, 0, 0);
+  return c;
+}
+
+// ── Results ───────────────────────────────────────────────────────────────────
+async function showResults({ result, rawArr, cut, attempts, orig }) {
+  const label = cut === null ? 'original' : `threshold ${cut}`;
+  setStatus(`✓ Decoded at ${label}`, 'success');
+  document.getElementById('results').classList.remove('d-none');
+
+  // ZXing's version-aware byte-mode payload — the standards-compliant source of
+  // truth the real app uses; the bit-stream parse below is shown for comparison.
+  const seg = resultByteSegments(result);
+
+  renderThumbs(attempts, orig);
+  renderZxingTable(result, cut, rawArr);
+  renderHexDump(rawArr);
+  renderBitStream(rawArr);
+  renderPayload(rawArr, seg);
+  await renderCandidates(rawArr, seg);
+}
+
+// ── Thumbnail grid ────────────────────────────────────────────────────────────
+function renderThumbs(attempts, orig) {
+  const grid = document.getElementById('thumb-grid');
+  grid.innerHTML = '';
+
+  // Always show the original first
+  const origThumb = makeThumb(orig);
+
+  for (const { cut, ok, thumb } of attempts) {
+    const label = cut === null ? 'original' : `luma < ${cut}`;
+    const wrap  = document.createElement('div');
+    wrap.className = 'text-center';
+
+    const tw = document.createElement('div');
+    tw.className = 'thumb-wrap';
+    const c = document.createElement('canvas');
+    // Scale down for display
+    const scale = Math.min(1, 120 / thumb.width, 90 / thumb.height);
+    c.width  = Math.round(thumb.width  * scale);
+    c.height = Math.round(thumb.height * scale);
+    c.getContext('2d').drawImage(thumb, 0, 0, c.width, c.height);
+    c.className = 'border border-secondary';
+    tw.appendChild(c);
+
+    if (ok === true) {
+      const b = document.createElement('span');
+      b.className = 'thumb-badge bg-success text-white';
+      b.textContent = '✓';
+      tw.appendChild(b);
+    } else if (ok === false) {
+      const b = document.createElement('span');
+      b.className = 'thumb-badge bg-danger text-white';
+      b.textContent = '✗';
+      tw.appendChild(b);
+    } else {
+      const b = document.createElement('span');
+      b.className = 'thumb-badge bg-secondary text-white';
+      b.textContent = '—';
+      tw.appendChild(b);
+    }
+    wrap.appendChild(tw);
+
+    const lbl = document.createElement('div');
+    lbl.className = 'text-muted mt-1';
+    lbl.style.fontSize = '.65rem';
+    lbl.textContent = label;
+    wrap.appendChild(lbl);
+
+    grid.appendChild(wrap);
+  }
+}
+
+// ── ZXing result table ────────────────────────────────────────────────────────
+function renderZxingTable(result, cut, rawArr) {
+  const text  = result.getText?.()      ?? '(none)';
+  const nbits = result.getNumBits?.()   ?? '?';
+  const pts   = result.getResultPoints?.() ?? [];
+  const fmt   = result.getBarcodeFormat?.() ?? '?';
+  const ts    = result.getTimestamp?.() ?? '?';
+  const meta  = result.getResultMetadata?.() ?? new Map();
+
+  const rows = [
+    ['getText()',        escVal(text) + `  <span class="text-muted">(${text.length} chars)</span>`],
+    ['getNumBits()',     nbits],
+    ['getRawBytes()',    rawArr ? `${rawArr.length} bytes` : 'null'],
+    ['getBarcodeFormat()', fmt],
+    ['getTimestamp()',   ts ? new Date(ts).toISOString() : '?'],
+    ['getResultPoints()', pts.map(p => `(${p.getX?.().toFixed(1)}, ${p.getY?.().toFixed(1)})`).join('  ') || '—'],
+  ];
+
+  if (meta.size) {
+    meta.forEach((v, k) => rows.push([`metadata.${k}`, escVal(String(v))]));
+  }
+
+  const tbody = document.querySelector('#zxing-table tbody');
+  tbody.innerHTML = rows.map(([k, v]) =>
+    `<tr><td class="text-muted pe-3" style="white-space:nowrap">${k}</td><td>${v}</td></tr>`
+  ).join('');
+}
+
+// ── Hex dump ──────────────────────────────────────────────────────────────────
+function buildHexDump(bytes) {
+  if (!bytes?.length) return '(no bytes)';
+  const lines = [];
+  for (let i = 0; i < bytes.length; i += 16) {
+    const chunk = bytes.slice(i, i + 16);
+    const addr  = i.toString(16).padStart(8, '0');
+    const hex   = Array.from({length: 16}, (_, j) =>
+      j < chunk.length ? chunk[j].toString(16).padStart(2, '0') : '  '
+    );
+    const col = g => hex.slice(g*4, g*4+4).join(' ');
+    const asc = Array.from(chunk, b => (b >= 32 && b < 127) ? String.fromCharCode(b) : '·').join('');
+    lines.push(`${addr}  ${col(0)}  ${col(1)}  ${col(2)}  ${col(3)}  │${asc}│`);
+  }
+  return lines.join('\n');
+}
+
+function renderHexDump(rawArr) {
+  const pre = document.getElementById('hex-dump');
+  pre.textContent = rawArr ? buildHexDump(rawArr) : '(getRawBytes() returned null)';
+
+  document.getElementById('btn-copy-hex').onclick = () => {
+    navigator.clipboard.writeText(pre.textContent).then(() => flashCopy('btn-copy-hex'));
+  };
+}
+
+// ── Bit-stream parse ──────────────────────────────────────────────────────────
+const MODE_NAMES = {0:'TERM',1:'NUMERIC',2:'ALPHA',3:'STRUCT',4:'BYTE',5:'FNC1',7:'ECI',8:'KANJI',9:'FNC1'};
+const ECI_NAMES  = {3:'ISO-8859-1',25:'UTF-16BE',26:'UTF-8',27:'ISO-8859-7'};
+
+function parseBits(bytes) {
+  if (!bytes?.length) return [];
+  let bits = '';
+  for (const b of bytes) bits += b.toString(2).padStart(8, '0');
+
+  const segments = [];
+  let pos = 0;
+  const read = n => {
+    if (pos + n > bits.length) return null;
+    const s = bits.slice(pos, pos + n);
+    const v = parseInt(s, 2);
+    pos += n;
+    return { s, v };
+  };
+
+  for (let iter = 0; iter < 20; iter++) {
+    const startPos = pos;
+    const mode = read(4);
+    if (!mode) break;
+
+    if (mode.v === 0) {
+      segments.push({ type:'term',    start: startPos, bits: mode.s, hex: '0', label: 'TERMINATOR' });
+      break;
+    }
+
+    const modeName = MODE_NAMES[mode.v] ?? `?${mode.v}`;
+    segments.push({ type:'mode', start: startPos, bits: mode.s,
+                    hex: mode.v.toString(16), label: `MODE = ${modeName} (${mode.v})` });
+
+    if (mode.v === 7) {
+      const b1 = read(8);
+      if (!b1) break;
+      const eciName = ECI_NAMES[b1.v] ?? '';
+      segments.push({ type:'eci', start: pos-8, bits: b1.s,
+                      hex: b1.v.toString(16).padStart(2,'0'),
+                      label: `ECI designator = ${b1.v}${eciName ? ' (' + eciName + ')' : ''}` });
+      if (b1.v & 0x80) {
+        const b2 = read(8);
+        if (b2) segments.push({ type:'eci', start: pos-8, bits: b2.s, hex: b2.v.toString(16).padStart(2,'0'), label: 'ECI byte 2' });
+        if (b1.v & 0x40) {
+          const b3 = read(8);
+          if (b3) segments.push({ type:'eci', start: pos-8, bits: b3.s, hex: b3.v.toString(16).padStart(2,'0'), label: 'ECI byte 3' });
+        }
+      }
+      continue;
+    }
+
+    if (mode.v === 5 || mode.v === 9) continue;
+
+    if (mode.v === 4) {
+      let found = false;
+      for (const countBits of [8, 16]) {
+        const savedPos = pos;
+        const count = read(countBits);
+        if (!count || count.v < 1 || pos + count.v * 8 > bits.length) {
+          pos = savedPos; continue;
+        }
+        segments.push({ type:'count', start: savedPos, bits: count.s,
+                        hex: count.v.toString(16).padStart(2,'0'),
+                        label: `character count = ${count.v} (${countBits}-bit field)` });
+
+        const dataStart = pos;
+        const data = new Uint8Array(count.v);
+        for (let i = 0; i < count.v; i++)
+          data[i] = parseInt(bits.slice(pos + i*8, pos + (i+1)*8), 2);
+        pos = dataStart + count.v * 8;
+
+        const payloadBits = bits.slice(dataStart, pos);
+        segments.push({ type:'payload', start: dataStart, bits: payloadBits,
+                        hex: Array.from(data, b => b.toString(16).padStart(2,'0')).join(' '),
+                        label: `payload: ${count.v} bytes`, data });
+        found = true;
+        break;
+      }
+      if (!found) {
+        segments.push({ type:'unknown', start: pos, bits:'', hex:'', label:'BYTE MODE: count parse failed' });
+      }
+      break;
+    }
+
+    segments.push({ type:'unknown', start: startPos, bits: mode.s, hex: mode.v.toString(16), label: `unhandled mode ${mode.v}` });
+    break;
+  }
+
+  if (pos < bits.length) {
+    segments.push({ type:'pad', start: pos, bits: bits.slice(pos), hex: '', label: `padding / remainder (${bits.length - pos} bits)` });
+  }
+  return segments;
+}
+
+function renderBitStream(rawArr) {
+  const segments = parseBits(rawArr);
+
+  // Visual row: colored bit-field chips
+  const visual = document.getElementById('bit-visual');
+  visual.innerHTML = '<div class="mono" style="line-height:1.9">' +
+    segments.map(seg => {
+      const cls = { mode:'bf-mode', eci:'bf-eci', count:'bf-count',
+                    payload:'bf-payload', term:'bf-term', pad:'bf-pad', unknown:'bf-unknown' }[seg.type] ?? 'bf-unknown';
+      const display = seg.type === 'payload'
+        ? `[${seg.data.length}B payload]`
+        : seg.bits.length > 24 ? seg.bits.slice(0,24) + '…' : seg.bits;
+      return `<span class="bit-field ${cls}" title="${seg.label}">${display}</span>`;
+    }).join(' ') + '</div>';
+
+  // Parse table
+  const tbody = document.querySelector('#parse-table tbody');
+  tbody.innerHTML = segments.map(seg => {
+    const bitDisp = seg.type === 'payload'
+      ? `<span class="text-muted">(${seg.data.length * 8} bits omitted)</span>`
+      : seg.bits.length > 32
+        ? seg.bits.slice(0, 32) + `<span class="text-muted">…</span>`
+        : seg.bits;
+    const hexDisp = seg.type === 'payload'
+      ? `<span class="text-muted">${seg.hex.slice(0,24)}${seg.hex.length > 24 ? '…' : ''}</span>`
+      : seg.hex;
+    return `<tr>
+      <td class="text-muted pe-2">${seg.start}</td>
+      <td class="pe-2">${bitDisp}</td>
+      <td class="pe-2">${hexDisp}</td>
+      <td>${seg.label}</td>
+    </tr>`;
+  }).join('');
+}
+
+// ── Payload section ───────────────────────────────────────────────────────────
+function renderPayload(rawArr, seg) {
+  const el = document.getElementById('payload-section');
+  const manual  = rawArr ? extractByteSegment(rawArr) : null;  // bit-stream fallback parse
+  const payload = seg ?? manual;                               // version-aware preferred
+
+  if (!payload) {
+    el.innerHTML = '<p class="text-muted mb-0">No byte-mode segment found — neither ZXing byteSegments nor extractByteSegment() returned a payload.</p>';
+    return;
+  }
+
+  // Surface any disagreement between the authoritative version-aware decode and
+  // the raw bit-stream parser (e.g. a 16-bit count the fallback would misread).
+  const sourceNote = seg
+    ? '<span class="badge bg-success">ZXing byteSegments (version-aware)</span>'
+    : '<span class="badge bg-warning text-dark">bit-stream fallback (no byteSegments)</span>';
+  const mismatch = seg && manual && !(seg.length === manual.length && seg.every((v, i) => v === manual[i]))
+    ? '<div class="text-warning small mt-2"><i class="fa-solid fa-triangle-exclamation me-1"></i>Bit-stream parser disagrees with ZXing — the version-aware value above is authoritative.</div>'
+    : '';
+
+  const b64 = btoa(String.fromCharCode(...payload));
+  let utf8 = '(decode failed)';
+  try { utf8 = new TextDecoder('utf-8', { fatal: true }).decode(payload); }
+  catch { try { utf8 = new TextDecoder('latin1').decode(payload) + '  <span class="badge bg-warning text-dark">not valid UTF-8</span>'; } catch {} }
+
+  el.innerHTML = `
+    <table class="table table-sm table-borderless mono mb-0">
+      <tbody>
+        <tr><td class="text-muted pe-3" style="white-space:nowrap">Source</td>
+            <td>${sourceNote}</td></tr>
+        <tr><td class="text-muted pe-3" style="white-space:nowrap">Bytes</td>
+            <td>${payload.length} bytes</td></tr>
+        <tr><td class="text-muted pe-3">Hex</td>
+            <td>${Array.from(payload, b => b.toString(16).padStart(2,'0')).join(' ')}</td></tr>
+        <tr><td class="text-muted pe-3">Base64</td>
+            <td>${escVal(b64)}</td></tr>
+        <tr><td class="text-muted pe-3">UTF-8</td>
+            <td>${utf8}</td></tr>
+        <tr><td class="text-muted pe-3">Hex dump</td>
+            <td><pre class="mb-0 bg-body-secondary rounded p-2">${escVal(buildHexDump(payload))}</pre></td></tr>
+      </tbody>
+    </table>${mismatch}`;
+}
+
+// ── Badge key candidates ──────────────────────────────────────────────────────
+async function renderCandidates(rawArr, seg) {
+  const el = document.getElementById('candidates-section');
+  if (!rawArr && !seg) { el.innerHTML = '<p class="text-muted mb-0">No bytes to analyse.</p>'; return; }
+
+  const payload = seg ?? (rawArr ? extractByteSegment(rawArr) : null);
+  const key  = payload ?? rawArr;
+  const desc = seg
+    ? `ZXing byte-mode segment (version-aware) — ${key.length} bytes`
+    : payload
+      ? `bit-stream-parsed byte-mode payload — ${key.length} bytes`
+      : `raw codewords (no byte-mode segment found) — ${key.length} bytes`;
+
+  const b64      = btoa(String.fromCharCode(...key));
+  const envLine  = `QR_BYTES=${b64}`;
+  const hashBuf  = await crypto.subtle.digest('SHA-256', key);
+  const fingerprint = Array.from(new Uint8Array(hashBuf), b => b.toString(16).padStart(2,'0')).join('');
+
+  el.innerHTML = `
+    ${!payload ? '<p class="text-warning small mb-2"><i class="fa-solid fa-triangle-exclamation me-1"></i>No byte-mode segment — falling back to raw codewords.</p>' : ''}
+    <p class="text-muted small mb-3">${desc}</p>
+    <div class="border border-secondary rounded p-3">
+      <table class="table table-sm table-borderless mono mb-2">
+        <tbody>
+          <tr><td class="text-muted pe-3" style="white-space:nowrap">SHA-256</td>
+              <td class="text-success">${fingerprint}</td></tr>
+          <tr><td class="text-muted pe-3">Hex</td>
+              <td>${Array.from(key, b => b.toString(16).padStart(2,'0')).join(' ')}</td></tr>
+          <tr><td class="text-muted pe-3">.env line</td>
+              <td id="env-key">${escVal(envLine)}</td></tr>
+        </tbody>
+      </table>
+      <button class="btn btn-success btn-sm" id="btn-env-key" onclick="copyText('env-key', 'btn-env-key')">
+        <i class="fa-solid fa-clipboard me-1"></i>Copy QR_BYTES to clipboard
+      </button>
+    </div>`;
+}
+
+// ── Generate badge ──────────────────────────────────────────────────────────────
+// The inverse of the scan/extract path: take a raw payload, show its byte-mode
+// codeword encoding (via encodeByteSegment — the shared single source of truth),
+// and render a scannable binary-mode QR with qrcode-generator, exactly as
+// setup.html does for generated/backup badges.
+Object.assign(window, { generateBadge });
+
+// Lenient hex parser: tolerates spaces, newlines, and 0x prefixes.
+function parseHex(s) {
+  const clean = s.replace(/0x/gi, '').replace(/[^0-9a-fA-F]/g, '');
+  if (!clean.length || clean.length % 2 !== 0) return null;
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+// Walk type 1–40 until qrcode-generator accepts the data (smallest QR that fits).
+function buildQR(str, ec = 'H') {
+  for (let t = 1; t <= 40; t++) {
+    try {
+      const qr = qrcode(t, ec);
+      qr.addData(str, 'Byte');
+      qr.make();
+      return qr;
+    } catch (_) {
+      if (t === 40) throw new Error('payload too large to encode as a QR code');
+    }
+  }
+}
+
+function renderQRToCanvas(qr, cvs) {
+  const ctx    = cvs.getContext('2d');
+  const count  = qr.getModuleCount();
+  const cell   = Math.max(4, Math.floor(280 / (count + 8)));
+  const margin = 4 * cell;
+  const total  = count * cell + margin * 2;
+  cvs.width = cvs.height = total;
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, total, total);
+  ctx.fillStyle = '#000000';
+  for (let r = 0; r < count; r++)
+    for (let c = 0; c < count; c++)
+      if (qr.isDark(r, c)) ctx.fillRect(margin + c * cell, margin + r * cell, cell, cell);
+}
+
+function generateBadge() {
+  const hexVal = document.getElementById('gen-hex').value.trim();
+  const b64Val = document.getElementById('gen-b64').value.trim();
+
+  let payload = null;
+  if (hexVal) {
+    payload = parseHex(hexVal);
+    if (!payload) { setGenStatus('Hex must be an even number of hex digits.', 'danger'); return; }
+  } else if (b64Val) {
+    try { payload = b64ToBytes(b64Val); } catch { payload = null; }
+    if (!payload?.length) { setGenStatus('Could not decode that base64 value.', 'danger'); return; }
+  } else {
+    setGenStatus('Enter a hex or base64 payload first.', 'danger'); return;
+  }
+
+  if (typeof qrcode === 'undefined') {
+    setGenStatus('qrcode-generator not loaded — run npm install, then open from project root.', 'danger');
+    return;
+  }
+
+  let qr;
+  try { qr = buildQR(String.fromCharCode(...payload)); }
+  catch (e) { setGenStatus('QR encode failed: ' + e.message, 'danger'); return; }
+
+  const codewords = encodeByteSegment(payload);
+  const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(' ');
+
+  document.getElementById('gen-payload-hex').textContent =
+    `${hex(payload)}  (${payload.length} bytes)`;
+  document.getElementById('gen-codewords').textContent =
+    `${hex(codewords)}  (${codewords.length} bytes)`;
+
+  document.getElementById('gen-output').classList.remove('d-none');
+  renderQRToCanvas(qr, document.getElementById('gen-canvas'));  // render once visible
+
+  document.getElementById('btn-copy-codewords').onclick = () =>
+    navigator.clipboard.writeText(hex(codewords)).then(() => flashCopy('btn-copy-codewords'));
+  document.getElementById('btn-download-badge').onclick = () => {
+    const a = document.createElement('a');
+    a.download = 'badge-qr.png';
+    a.href = document.getElementById('gen-canvas').toDataURL('image/png');
+    a.click();
+  };
+
+  setGenStatus(`✓ Encoded ${payload.length} bytes from ${hexVal ? 'hex' : 'base64'}`, 'success');
+}
+
+function setGenStatus(msg, type = '') {
+  const el = document.getElementById('gen-status');
+  el.textContent = msg;
+  el.className = 'small mt-2 ' + (type ? `text-${type}` : 'text-muted');
+}
+
+// ── Utilities ─────────────────────────────────────────────────────────────────
+function setStatus(msg, type = '') {
+  statusBar.textContent = msg;
+  statusBar.className = 'small mt-2 ' + (type ? `text-${type}` : 'text-muted');
+}
+
+function escVal(s) {
+  return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+function flashCopy(btnId) {
+  const btn = document.getElementById(btnId);
+  if (!btn) return;
+  btn.classList.add('copy-flash');
+  setTimeout(() => btn.classList.remove('copy-flash'), 400);
+}
+
+Object.assign(window, {
+  copyText(textElId, btnId) {
+    const text = document.getElementById(textElId)?.textContent ?? '';
+    navigator.clipboard.writeText(text).then(() => flashCopy(btnId));
+  },
+});
+</script>
+</body>
+</html>
